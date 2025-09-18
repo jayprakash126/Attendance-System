@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Real-Time Face Recognition</title>
+    <script src="https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            @apply bg-gray-900 text-gray-100 flex items-center justify-center min-h-screen p-4;
+        }
+        .container {
+            @apply bg-gray-800 p-8 rounded-xl shadow-lg flex flex-col items-center max-w-2xl w-full;
+        }
+        video {
+            @apply rounded-lg shadow-xl border-4 border-gray-700;
+        }
+        canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            z-index: 10;
+        }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h1 class="text-3xl font-bold mb-6 text-center">Face Recognition System</h1>
+    <div class="relative w-full max-w-full" id="video-container">
+        <!-- The video element to display the webcam feed -->
+        <video id="video" autoplay muted></video>
+        <!-- The canvas to draw the detection results on top of the video -->
+        <canvas id="canvas"></canvas>
+    </div>
+    
+    <div class="mt-6 w-full">
+        <div id="status" class="bg-blue-600 text-white font-medium py-3 px-4 rounded-lg text-center shadow-md">
+            Loading models... Please wait.
+        </div>
+    </div>
+</div>
+
+<script>
+    // Define the paths for the models and reference images
+    const MODELS_URI = '/models';
+    const REFERENCE_IMAGE_PATH = 'images/';
+    const video = document.getElementById('video');
+    const canvas = document.getElementById('canvas');
+    const statusDiv = document.getElementById('status');
+
+    let faceMatcher = null;
+    let knownDescriptors = [];
+
+    // All models must be loaded before starting the recognition process
+    async function loadModels() {
+        try {
+            statusDiv.textContent = "Loading models...";
+            // We need these three models for face detection, landmark detection, and recognition
+            await faceapi.nets.tinyFaceDetector.loadFromUri(MODELS_URI);
+            await faceapi.nets.faceLandmark68Net.loadFromUri(MODELS_URI);
+            await faceapi.nets.faceRecognitionNet.loadFromUri(MODELS_URI);
+            statusDiv.textContent = "Models loaded successfully!";
+        } catch (e) {
+            statusDiv.textContent = `Error loading models: ${e.message}`;
+            console.error("Error loading models:", e);
+        }
+    }
+
+    // This function loads a reference image and creates a labeled face descriptor
+    async function getLabeledFaceDescriptors() {
+        const labels = ['John', 'Mary']; // Add the names of the people you want to recognize
+        
+        // This is a placeholder for a local file. You must have these images in a folder named 'images'.
+        // For example, images/John.jpg and images/Mary.jpg
+        // If you don't have images, you can skip this part, and the system will only detect "Unknown" faces.
+        const imagePaths = {
+            'John': 'john.jpg',
+            'Mary': 'mary.jpg'
+        };
+
+        return Promise.all(
+            labels.map(async label => {
+                const img = await faceapi.fetchImage(`${REFERENCE_IMAGE_PATH}${imagePaths[label]}`);
+                const detections = await faceapi.detectSingleFace(img).withFaceLandmarks().withFaceDescriptor();
+                
+                if (!detections) {
+                    throw new Error(`Could not detect face in image for ${label}. Please provide a clear image.`);
+                }
+                
+                const descriptor = detections.descriptor;
+                return new faceapi.LabeledFaceDescriptors(label, [descriptor]);
+            })
+        );
+    }
+    
+    // Start the webcam stream and begin the detection loop
+    async function startVideo() {
+        try {
+            const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+            video.srcObject = stream;
+            statusDiv.textContent = "Webcam access granted. Starting recognition...";
+        } catch (e) {
+            statusDiv.textContent = `Error accessing webcam: ${e.message}`;
+            console.error("Error accessing webcam:", e);
+        }
+    }
+
+    // Main function to run the detection and recognition loop
+    video.addEventListener('play', async () => {
+        // Create the FaceMatcher object with our known face descriptors
+        const labeledDescriptors = await getLabeledFaceDescriptors();
+        faceMatcher = new faceapi.FaceMatcher(labeledDescriptors, 0.6); // 0.6 is the recognition threshold
+
+        const displaySize = { width: video.width, height: video.height };
+        faceapi.matchDimensions(canvas, displaySize);
+
+        setInterval(async () => {
+            // Detect all faces in the video feed and get their landmarks and descriptors
+            const detections = await faceapi.detectAllFaces(video, new faceapi.TinyFaceDetectorOptions())
+                .withFaceLandmarks()
+                .withFaceDescriptors();
+
+            // Resize the detections to match the display size of the canvas
+            const resizedDetections = faceapi.resizeResults(detections, displaySize);
+
+            // Clear the canvas to draw new boxes
+            const ctx = canvas.getContext('2d');
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            // Loop through each detected face and find the best match
+            resizedDetections.forEach(detection => {
+                const bestMatch = faceMatcher.findBestMatch(detection.descriptor);
+                
+                // Set the label to the matched name or "unknown"
+                const label = bestMatch.label === 'unknown' ? 'Unknown' : bestMatch.label;
+                const box = detection.detection.box;
+
+                // Draw the bounding box and the label
+                const drawBox = new faceapi.draw.DrawBox(box, { label: label });
+                drawBox.draw(canvas);
+
+                // Update the status message
+                statusDiv.textContent = `Scanning... Detected: ${label}`;
+            });
+
+        }, 100); // Run every 100ms for a near-real-time experience
+    });
+
+    // Initial setup
+    window.onload = async () => {
+        await loadModels();
+        // A placeholder URL is needed to run in this environment.
+        // In a real scenario, you would use a local or remote path to the models folder.
+        await faceapi.nets.tinyFaceDetector.load('https://cdn.jsdelivr.net/gh/justadudewhohacks/face-api.js@0.22.2/weights/tiny_face_detector_model.json');
+        await faceapi.nets.faceLandmark68Net.load('https://cdn.jsdelivr.net/gh/justadudewhohacks/face-api.js@0.22.2/weights/face_landmark_68_model.json');
+        await faceapi.nets.faceRecognitionNet.load('https://cdn.jsdelivr.net/gh/justadudewhohacks/face-api.js@0.22.2/weights/face_recognition_model.json');
+
+        await startVideo();
+    };
+
+</script>
+</body>
+</html>
